@@ -1,0 +1,87 @@
+name: Build Mush8 for macOS (Apple Silicon)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-macos.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "launcher/**"
+      - "AppIcon.icon/**"
+      - "make-app.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos-arm64:
+    name: Build native macOS ARM64 app
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon build environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+          xcodebuild -version
+          xcrun --find actool
+          swiftc --version
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo --version
+          cmake --version
+          ninja --version
+
+      - name: Fetch Rust dependencies
+        run: cargo fetch --locked
+
+      - name: Build Mush8.app
+        run: |
+          set -euo pipefail
+          ./make-app.sh 2>&1 | tee build-macos.log
+
+      - name: Verify application bundle and architectures
+        run: |
+          set -euo pipefail
+          APP="build/Mush8.app"
+          test -d "$APP"
+          test -f "$APP/Contents/Info.plist"
+          for binary in Launcher nxhost nxfs nxpatch; do
+            path="$APP/Contents/MacOS/$binary"
+            test -f "$path"
+            archs="$(lipo -archs "$path")"
+            echo "$binary: $archs"
+            echo "$archs" | grep -q arm64
+          done
+          codesign --verify --deep --strict "$APP"
+
+      - name: Package DMG and ZIP
+        run: |
+          set -euo pipefail
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/Mush8.app Mush8-macos-arm64.zip
+          hdiutil create -volname "Mush8" -srcfolder build/Mush8.app \
+            -ov -format UDZO Mush8-macos-arm64.dmg
+
+      - name: Upload macOS builds
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mush8-macos-arm64
+          path: |
+            Mush8-macos-arm64.dmg
+            Mush8-macos-arm64.zip
+            build-macos.log
+          if-no-files-found: error
+          retention-days: 14
